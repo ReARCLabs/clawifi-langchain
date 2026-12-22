@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "langchain-clawifi"
-version = "0.1.0"
+version = "0.2.0"
 description = "LangChain tools for Clawifi web search and page reading."
 readme = "README.md"
 license = "MIT"
@@ -14,7 +14,6 @@ requires-python = ">=3.11,<4.0"
 dependencies = [
     "langchain-core>=1.4.7,<2.0.0",
     "clawifi>=0.4.5,<0.5",
-    "httpx>=0.27.2,<1",
 ]
 keywords = ["langchain", "clawifi", "web-search", "agents", "tools"]
 classifiers = [
@@ -33,6 +32,7 @@ Issues = "https://github.com/ReARCLabs/clawifi-langchain/issues"
 test = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
+    "httpx>=0.27.2,<1",
     "langchain-tests>=1.1.9,<2.0.0",
 ]
 lint = ["ruff>=0.13"]

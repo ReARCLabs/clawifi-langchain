@@ -71,12 +71,12 @@ class Recorder:
         return json.loads(self.requests[-1].content)
 
 
-def sync_client(rec: Recorder, api_key: str | None = "test-key") -> Clawifi:
-    return Clawifi(api_key=api_key, transport=httpx.MockTransport(rec), max_retries=0)
+def sync_client(rec: Recorder) -> Clawifi:
+    return Clawifi(api_key="test-key", transport=httpx.MockTransport(rec), max_retries=0)
 
 
-def async_client(rec: Recorder, api_key: str | None = "test-key") -> AsyncClawifi:
-    return AsyncClawifi(api_key=api_key, transport=httpx.MockTransport(rec), max_retries=0)
+def async_client(rec: Recorder) -> AsyncClawifi:
+    return AsyncClawifi(api_key="test-key", transport=httpx.MockTransport(rec), max_retries=0)
 
 
 def test_search_sends_query_and_formats_results() -> None:
@@ -88,7 +88,7 @@ def test_search_sends_query_and_formats_results() -> None:
     assert rec.requests[0].method == "POST"
     assert rec.last_body == {"query": "mcp", "max_results": 3, "time_range": "week"}
     assert rec.requests[0].headers["Authorization"] == "Bearer test-key"
-    assert set(out) == {"results"}  # no keyless_note with a key
+    assert set(out) == {"results"}
     assert out["results"][0] == {
         "rank": 1,
         "title": "A",
@@ -96,13 +96,6 @@ def test_search_sends_query_and_formats_results() -> None:
         "snippet": "first",
     }
     assert len(out["results"]) == 2
-
-
-def test_search_keyless_sends_no_authorization_header() -> None:
-    rec = Recorder({"/search/free": (200, SEARCH_RESPONSE)})
-    tool = ClawifiSearch(client=sync_client(rec, api_key=None))
-    tool.invoke({"query": "mcp"})
-    assert "Authorization" not in rec.requests[0].headers
 
 
 def test_search_all_engines_failed_raises_tool_exception() -> None:
@@ -182,9 +175,3 @@ def test_api_key_from_env_is_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     assert tool.clawifi_api_key.get_secret_value() == "env-key"
     assert "env-key" not in repr(tool)
     assert tool._get_client().config.api_key == "env-key"
-
-
-def test_no_key_builds_keyless_client() -> None:
-    tool = ClawifiFetch()
-    assert tool.clawifi_api_key is None
-    assert tool._get_client().config.api_key is None

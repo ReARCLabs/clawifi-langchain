@@ -15,19 +15,7 @@ from langchain_core.tools import BaseTool, ToolException
 from langchain_core.utils import secret_from_env
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr
 
-from langchain_clawifi._keyless import (
-    CLIENT_LOCK,
-    KEYLESS_FETCH_TOOL,
-    KEYLESS_MAX_RESULTS,
-    KEYLESS_SEARCH_TOOL,
-    AsyncKeylessClient,
-    KeylessClient,
-    fetch_arguments,
-    keyless_note,
-    missing_client_error,
-    resolve_key,
-    search_arguments,
-)
+from langchain_clawifi._auth import CLIENT_LOCK, no_key_error, resolve_key
 
 DEFAULT_MAX_CHARS = 20_000
 
@@ -37,9 +25,9 @@ _RESULT_FIELDS = ("rank", "title", "url", "snippet", "published_at")
 class _ClawifiToolBase(BaseTool):
     """Shared client handling for the Clawifi tools.
 
-    With an API key (``api_key`` or ``CLAWIFI_API_KEY``) the tools call the Clawifi
-    REST API through the official SDK. Without a key they call the keyless trial
-    tools of Clawifi's hosted MCP server, which has lower limits.
+    The tools call the Clawifi REST API through the official SDK. They need an API
+    key (``api_key`` or ``CLAWIFI_API_KEY``) or a pre-built client; without either,
+    a call fails before any request is sent.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True, populate_by_name=True)
@@ -48,7 +36,7 @@ class _ClawifiToolBase(BaseTool):
         default_factory=secret_from_env("CLAWIFI_API_KEY", default=None),
         alias="api_key",
     )
-    """Clawifi API key. Optional: without it the keyless trial is used."""
+    """Clawifi API key. Required unless you pass a pre-built client."""
 
     api_base: str | None = None
     """Override the API base URL. Defaults to the SDK default or ``CLAWIFI_API_BASE``."""
@@ -58,12 +46,6 @@ class _ClawifiToolBase(BaseTool):
 
     async_client: AsyncClawifi | None = Field(default=None, exclude=True)
     """Optional pre-built async client (always used when set)."""
-
-    keyless_client: KeylessClient | None = Field(default=None, exclude=True)
-    """Optional pre-built keyless MCP client, used only when there is no key."""
-
-    async_keyless_client: AsyncKeylessClient | None = Field(default=None, exclude=True)
-    """Optional pre-built async keyless MCP client, used only when there is no key."""
 
     _sync: Clawifi | None = PrivateAttr(default=None)
     """A sync REST client the tool built itself. Copies and pickles leave it out."""
@@ -92,20 +74,15 @@ class _ClawifiToolBase(BaseTool):
             return self.api_base
         return given.config.api_base if given is not None else None
 
-    def _keyless(self) -> bool:
-        """Use the keyless trial only with no key and no pre-built REST client at all."""
-        return self.client is None and self.async_client is None and self._key() is None
-
     def _get_client(self) -> Clawifi:
         if self.client is not None:
             return self.client
         with CLIENT_LOCK:
             if self._sync is None:
-                if self.async_client is not None and self._key() is None:
-                    raise missing_client_error("async_client", "client")
-                self._sync = Clawifi(
-                    api_key=self._key(), api_base=self._base_from(self.async_client)
-                )
+                key = self._key()
+                if key is None:
+                    raise no_key_error("client", other_given=self.async_client is not None)
+                self._sync = Clawifi(api_key=key, api_base=self._base_from(self.async_client))
             return self._sync
 
     @asynccontextmanager
@@ -119,39 +96,24 @@ class _ClawifiToolBase(BaseTool):
         if self.async_client is not None:
             yield self.async_client
             return
-        if self.client is not None and self._key() is None:
-            raise missing_client_error("client", "async_client")
-        client = AsyncClawifi(api_key=self._key(), api_base=self._base_from(self.client))
+        key = self._key()
+        if key is None:
+            raise no_key_error("async_client", other_given=self.client is not None)
+        client = AsyncClawifi(api_key=key, api_base=self._base_from(self.client))
         try:
             yield client
         finally:
             await client.aclose()
 
     def close(self) -> None:
-        """Close the sync HTTP clients this tool built; the next call builds new ones."""
-        if self.keyless_client is not None:
-            self.keyless_client.close()
+        """Close the sync HTTP client this tool built; the next call builds a new one."""
         with CLIENT_LOCK:
             sync, self._sync = self._sync, None
         if sync is not None:
             sync.close()
 
     async def aclose(self) -> None:
-        """Kept for symmetry: async calls already close their own clients and sessions."""
-        if self.async_keyless_client is not None:
-            await self.async_keyless_client.aclose()
-
-    def _get_keyless_client(self) -> KeylessClient:
-        with CLIENT_LOCK:
-            if self.keyless_client is None:
-                self.keyless_client = KeylessClient(api_base=self.api_base)
-            return self.keyless_client
-
-    def _get_async_keyless_client(self) -> AsyncKeylessClient:
-        with CLIENT_LOCK:
-            if self.async_keyless_client is None:
-                self.async_keyless_client = AsyncKeylessClient(api_base=self.api_base)
-            return self.async_keyless_client
+        """Kept for symmetry: async calls already close their own clients."""
 
 
 class ClawifiSearchInput(BaseModel):
@@ -175,16 +137,13 @@ class ClawifiSearchInput(BaseModel):
 class ClawifiSearch(_ClawifiToolBase):
     """Search the web with Clawifi free search.
 
-    Always returns ``{"results": [...]}``. With a key this calls
-    ``POST /search/free``. Without a key it calls the hosted MCP trial tool
-    ``search_free`` and adds ``keyless_note``: at most 3 results, and the domain
-    and time filters are not applied.
+    Calls ``POST /search/free`` and returns ``{"results": [...]}``. Needs an API key.
 
     Setup:
         .. code-block:: bash
 
             pip install -U langchain-clawifi
-            export CLAWIFI_API_KEY="..."  # optional
+            export CLAWIFI_API_KEY="..."
 
     Instantiate:
         .. code-block:: python
@@ -232,28 +191,6 @@ class ClawifiSearch(_ClawifiToolBase):
             if isinstance(item, dict)
         ]
 
-    def _requested(self, max_results: int | None) -> int | None:
-        """The result count the user asked for: per call, or set on the tool; else None."""
-        if max_results is not None:
-            return max_results
-        if "max_results" in self.model_fields_set:
-            return self.max_results
-        return None
-
-    def _keyless_result(
-        self, response: dict[str, Any], body: dict[str, Any], requested: int | None
-    ) -> dict[str, Any]:
-        limit = min(requested or KEYLESS_MAX_RESULTS, KEYLESS_MAX_RESULTS)
-        dropped = [
-            name
-            for name in ("time_range", "include_domains", "exclude_domains", "country", "language")
-            if body.get(name)
-        ]
-        return {
-            "results": self._items(response)[:limit],
-            "keyless_note": keyless_note(dropped, requested),
-        }
-
     def _run(
         self,
         query: str,
@@ -270,11 +207,6 @@ class ClawifiSearch(_ClawifiToolBase):
             exclude_domains=exclude_domains,
         )
         try:
-            if self._keyless():
-                response = self._get_keyless_client().call_tool(
-                    KEYLESS_SEARCH_TOOL, search_arguments(query)
-                )
-                return self._keyless_result(response, body, self._requested(max_results))
             response = self._get_client().search_free(query, **body)
         except ClawifiError as exc:
             raise ToolException(str(exc)) from exc
@@ -296,11 +228,6 @@ class ClawifiSearch(_ClawifiToolBase):
             exclude_domains=exclude_domains,
         )
         try:
-            if self._keyless():
-                response = await self._get_async_keyless_client().call_tool(
-                    KEYLESS_SEARCH_TOOL, search_arguments(query)
-                )
-                return self._keyless_result(response, body, self._requested(max_results))
             async with self._async_rest() as client:
                 response = await client.search_free(query, **body)
         except ClawifiError as exc:
@@ -324,8 +251,7 @@ class ClawifiFetchInput(BaseModel):
 class ClawifiFetch(_ClawifiToolBase):
     """Read a web page or PDF as Markdown with Clawifi.
 
-    With a key this calls ``POST /fetch``. Without a key it calls the hosted MCP
-    trial tool ``fetch_url``; the result has the same fields.
+    Calls ``POST /fetch``. Needs an API key.
 
     Instantiate:
         .. code-block:: python
@@ -351,7 +277,7 @@ class ClawifiFetch(_ClawifiToolBase):
     """Cut the returned Markdown to this many characters."""
 
     render: Literal["never", "auto", "always"] | None = None
-    """Browser rendering mode; ``None`` keeps the API default. Not sent without a key."""
+    """Browser rendering mode; ``None`` keeps the API default."""
 
     def _body(self, query: str | None) -> dict[str, Any]:
         body: dict[str, Any] = {}
@@ -386,12 +312,7 @@ class ClawifiFetch(_ClawifiToolBase):
         run_manager: CallbackManagerForToolRun | None = None,
     ) -> dict[str, Any]:
         try:
-            if self._keyless():
-                response = self._get_keyless_client().call_tool(
-                    KEYLESS_FETCH_TOOL, fetch_arguments(url, query)
-                )
-            else:
-                response = self._get_client().fetch(url, **self._body(query))
+            response = self._get_client().fetch(url, **self._body(query))
         except ClawifiError as exc:
             raise ToolException(str(exc)) from exc
         return self._format(response)
@@ -403,13 +324,8 @@ class ClawifiFetch(_ClawifiToolBase):
         run_manager: AsyncCallbackManagerForToolRun | None = None,
     ) -> dict[str, Any]:
         try:
-            if self._keyless():
-                response = await self._get_async_keyless_client().call_tool(
-                    KEYLESS_FETCH_TOOL, fetch_arguments(url, query)
-                )
-            else:
-                async with self._async_rest() as client:
-                    response = await client.fetch(url, **self._body(query))
+            async with self._async_rest() as client:
+                response = await client.fetch(url, **self._body(query))
         except ClawifiError as exc:
             raise ToolException(str(exc)) from exc
         return self._format(response)

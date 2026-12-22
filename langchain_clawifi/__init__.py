@@ -2,7 +2,7 @@
 
 from importlib import metadata
 
-from langchain_clawifi._keyless import ClawifiClientConfigError, ClawifiKeylessError
+from langchain_clawifi._auth import ClawifiClientConfigError, ClawifiKeylessError
 from langchain_clawifi.tools import (
     ClawifiFetch,
     ClawifiFetchInput,
