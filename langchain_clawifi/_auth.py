@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from clawifi import ClawifiError
 
@@ -41,6 +43,21 @@ def clean_key(value: str | None) -> str | None:
 def resolve_key(explicit: str | None) -> str | None:
     """The API key to use: the explicit one, else ``CLAWIFI_API_KEY``; blank means none."""
     return clean_key(explicit) or clean_key(os.getenv("CLAWIFI_API_KEY"))
+
+
+@contextmanager
+def key_refused() -> Iterator[None]:
+    """The SDK refuses a key it cannot send (a space inside, say) with a plain ``ValueError``.
+
+    As a ``ClawifiError`` it reaches the caller as a ``ToolException``, like every other failure.
+    The message never contains the key.
+    """
+    try:
+        yield
+    except ClawifiError:
+        raise
+    except ValueError as exc:
+        raise ClawifiClientConfigError(str(exc)) from exc
 
 
 def no_key_error(missing: str, *, other_given: bool) -> ClawifiClientConfigError:

@@ -64,3 +64,14 @@ def test_keyless_error_keeps_its_old_attributes() -> None:
     error = ClawifiKeylessError("no key")
     assert isinstance(error, ClawifiClientConfigError)
     assert (error.status, error.code, error.retry_after) == (None, None, None)
+
+
+@pytest.mark.parametrize("call", CALLERS)
+@pytest.mark.parametrize("tool_class, args", TOOLS)
+def test_a_key_with_a_space_is_a_tool_exception(call, tool_class, args, router: Router) -> None:  # noqa: ANN001
+    with pytest.raises(ToolException) as info:
+        call(tool_class(api_key="clawifi_live_SEC RET"), args)
+    assert "whitespace" in str(info.value) and "SEC" not in str(info.value)
+    out = call(tool_class(api_key="clawifi_live_SEC RET", handle_tool_error=True), args)
+    assert isinstance(out, str) and "whitespace" in out
+    assert router.rest == []

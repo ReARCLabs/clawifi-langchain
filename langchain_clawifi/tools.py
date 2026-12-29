@@ -15,7 +15,7 @@ from langchain_core.tools import BaseTool, ToolException
 from langchain_core.utils import secret_from_env
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SecretStr
 
-from langchain_clawifi._auth import CLIENT_LOCK, no_key_error, resolve_key
+from langchain_clawifi._auth import CLIENT_LOCK, key_refused, no_key_error, resolve_key
 
 DEFAULT_MAX_CHARS = 20_000
 
@@ -82,7 +82,8 @@ class _ClawifiToolBase(BaseTool):
                 key = self._key()
                 if key is None:
                     raise no_key_error("client", other_given=self.async_client is not None)
-                self._sync = Clawifi(api_key=key, api_base=self._base_from(self.async_client))
+                with key_refused():
+                    self._sync = Clawifi(api_key=key, api_base=self._base_from(self.async_client))
             return self._sync
 
     @asynccontextmanager
@@ -99,7 +100,8 @@ class _ClawifiToolBase(BaseTool):
         key = self._key()
         if key is None:
             raise no_key_error("async_client", other_given=self.client is not None)
-        client = AsyncClawifi(api_key=key, api_base=self._base_from(self.client))
+        with key_refused():
+            client = AsyncClawifi(api_key=key, api_base=self._base_from(self.client))
         try:
             yield client
         finally:

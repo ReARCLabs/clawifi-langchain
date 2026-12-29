@@ -15,6 +15,8 @@ Source: <https://github.com/ReARCLabs/clawifi-langchain>
 pip install -U langchain-clawifi
 ```
 
+The agent example below also needs `pip install -U langchain langchain-anthropic` and an `ANTHROPIC_API_KEY`.
+
 ## Credentials
 
 An API key is required. Set `CLAWIFI_API_KEY`, or pass `api_key=` to a tool. A free account has 1,000 credits a month and needs no card: [sign up](https://clawifi.dev/signup). See [Authentication](https://clawifi.dev/docs/authentication).
@@ -47,7 +49,8 @@ from langchain_clawifi import ClawifiFetch, ClawifiSearch
 
 agent = create_agent(
     model="anthropic:claude-sonnet-5-5",
-    tools=[ClawifiSearch(), ClawifiFetch()],
+    # the model reads an error (a page that is gone, say) and goes on; without it the agent run ends there
+    tools=[ClawifiSearch(handle_tool_error=True), ClawifiFetch(handle_tool_error=True)],
 )
 agent.invoke({"messages": [{"role": "user", "content": "Summarize the latest MCP spec changes."}]})
 ```
